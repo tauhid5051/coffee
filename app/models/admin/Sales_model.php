@@ -131,25 +131,66 @@ class Sales_model extends CI_Model
                     }
                 }
                 // Track ALL return sale ids linked to this original sale so multiple
-                // partial returns are preserved instead of overwriting the last one.
-                // The legacy return_id column is INT; migration 317 widens it to TEXT
-                // so it can hold a JSON array. Detect the actual type so this still
-                // works safely on databases that have not run that migration yet.
+
+
+                // Track all return sale IDs linked to the original sale.
+                // This allows multiple partial returns without losing previous return IDs.
                 $return_ids = [];
-                if ($current = $this->db->get_where('sales', ['id' => $data['sale_id']])->row()) {
-                    if (!empty($current->return_id)) {
-                        $decoded = json_decode($current->return_id, true);
-                        $return_ids = is_array($decoded) ? $decoded : [$current->return_id];
+
+                $current = $this->db->get_where('sales', ['id' => $data['sale_id']])->row();
+
+                if ($current && !empty($current->return_id)) {
+                    $decoded = json_decode($current->return_id, true);
+
+                    if (is_array($decoded)) {
+                        $return_ids = $decoded;
+                    } else {
+                        // Backward compatibility with old INT return_id values.
+                        $return_ids = [$current->return_id];
                     }
                 }
+
+                // Add the newly-created return sale ID.
                 $return_ids[] = $sale_id;
-                $return_ids   = array_values(array_unique(array_filter(array_map('intval', $return_ids))));
-                $col          = $this->db->query("SHOW COLUMNS FROM {$this->db->dbprefix('sales')} LIKE 'return_id'")->row();
-                $col_type     = isset($col->Type) ? strtolower($col->Type) : 'int';
-                $is_text_col  = (strpos($col_type, 'int') === false);
-                $return_id_value = $is_text_col ? json_encode($return_ids) : (string) end($return_ids);
-                $this->db->update('sales', ['return_sale_ref' => $data['return_sale_ref'], 'surcharge' => $data['surcharge'], 'return_sale_total' => $data['return_sale_total'], 'return_id' => $return_id_value], ['id' => $data['sale_id']]);
+
+                // Clean IDs.
+                $return_ids = array_values(
+                    array_unique(
+                        array_filter(
+                            array_map('intval', $return_ids)
+                        )
+                    )
+                );
+
+                // Check the actual database column type.
+                // If return_id is TEXT/VARCHAR, store all IDs as JSON.
+                // If it is still INT, store only the latest ID for backward compatibility.
+                $col = $this->db->query(
+                    "SHOW COLUMNS FROM {$this->db->dbprefix('sales')} LIKE 'return_id'"
+                )->row();
+
+                $col_type = isset($col->Type) ? strtolower($col->Type) : 'int';
+
+                if (strpos($col_type, 'int') === false) {
+                    $return_id_value = json_encode($return_ids);
+                } else {
+                    $return_id_value = (string) end($return_ids);
+                }
+
+                $this->db->update(
+                    'sales',
+                    [
+                        'return_sale_ref'   => $data['return_sale_ref'],
+                        'surcharge'         => $data['surcharge'],
+                        'return_sale_total' => $data['return_sale_total'],
+                        'return_id'         => $sale_id,
+                    ],
+                    [
+                        'id' => $data['sale_id']
+                    ]
+                );
             }
+
 
             if ($data['payment_status'] == 'partial' || $data['payment_status'] == 'paid' && !empty($payment)) {
                 if (empty($payment['reference_no'])) {
@@ -184,6 +225,129 @@ class Sales_model extends CI_Model
         }
 
         return false;
+    }
+
+    /**
+     * Editing a completed sale: quantities lowered and items removed are saved as a return
+     * (sma_returns, linked by sale_id). Stock already came back through the edit, so this
+     * return only records it. If the customer had paid more than the new total, the excess
+     * (up to the return value) is refunded as a 'returned' payment.
+     */
+    private function addEditReturn($sale, $old_items, $new_items)
+    {
+        $new_qty = [];
+        foreach ($new_items as $item) {
+            $key           = $item['product_id'] . '_' . ($item['option_id'] ?: 0);
+            $new_qty[$key] = ($new_qty[$key] ?? 0) + (float) $item['quantity'];
+        }
+
+        $old = [];
+        foreach ($old_items as $item) {
+            $key = $item->product_id . '_' . ($item->option_id ?: 0);
+            if (!isset($old[$key])) {
+                $old[$key] = ['row' => $item, 'quantity' => 0, 'unit_quantity' => 0, 'item_tax' => 0, 'item_discount' => 0, 'subtotal' => 0];
+            }
+            $old[$key]['quantity']      += (float) $item->quantity;
+            $old[$key]['unit_quantity'] += (float) $item->unit_quantity;
+            $old[$key]['item_tax']      += (float) $item->item_tax;
+            $old[$key]['item_discount'] += (float) $item->item_discount;
+            $old[$key]['subtotal']      += (float) $item->subtotal;
+        }
+
+        $return_items = [];
+        $total        = $product_tax = $product_discount = $grand_total = 0;
+        foreach ($old as $key => $o) {
+            $qty = $this->sma->formatDecimal($o['quantity'] - ($new_qty[$key] ?? 0), 4);
+            if ($qty <= 0 || $o['quantity'] <= 0) {
+                continue;
+            }
+            $ratio  = $qty / $o['quantity'];
+            $row    = $o['row'];
+            $ri     = [
+                'product_id'        => $row->product_id,
+                'product_code'      => $row->product_code,
+                'product_name'      => $row->product_name,
+                'product_type'      => $row->product_type,
+                'option_id'         => $row->option_id,
+                'net_unit_price'    => $row->net_unit_price,
+                'unit_price'        => $row->unit_price,
+                'real_unit_price'   => $row->real_unit_price,
+                'quantity'          => $qty,
+                'unit_quantity'     => $this->sma->formatDecimal($o['unit_quantity'] * $ratio, 4),
+                'product_unit_id'   => $row->product_unit_id,
+                'product_unit_code' => $row->product_unit_code,
+                'warehouse_id'      => $row->warehouse_id,
+                'tax_rate_id'       => $row->tax_rate_id,
+                'tax'               => $row->tax,
+                'item_tax'          => $this->sma->formatDecimal($o['item_tax'] * $ratio, 4),
+                'discount'          => $row->discount,
+                'item_discount'     => $this->sma->formatDecimal($o['item_discount'] * $ratio, 4),
+                'subtotal'          => $this->sma->formatDecimal($o['subtotal'] * $ratio, 4),
+            ];
+            $return_items[] = $ri;
+            $total            += $ri['net_unit_price'] * $qty;
+            $product_tax      += $ri['item_tax'];
+            $product_discount += $ri['item_discount'];
+            $grand_total      += $ri['subtotal'];
+        }
+        if (empty($return_items)) {
+            return false;
+        }
+
+        $reference = $this->site->getReference('re');
+        $return    = [
+            'date'             => date('Y-m-d H:i:s'),
+            'reference_no'     => $reference,
+            'sale_id'          => $sale->id,
+            'customer_id'      => $sale->customer_id,
+            'customer'         => $sale->customer,
+            'biller_id'        => $sale->biller_id,
+            'biller'           => $sale->biller,
+            'warehouse_id'     => $sale->warehouse_id,
+            'note'             => 'Returned by editing sale ' . $sale->reference_no,
+            'total'            => $this->sma->formatDecimal($total, 4),
+            'product_discount' => $this->sma->formatDecimal($product_discount, 4),
+            'total_discount'   => $this->sma->formatDecimal($product_discount, 4),
+            'order_discount'   => 0,
+            'product_tax'      => $this->sma->formatDecimal($product_tax, 4),
+            'order_tax'        => 0,
+            'total_tax'        => $this->sma->formatDecimal($product_tax, 4),
+            'grand_total'      => $this->sma->formatDecimal($grand_total, 4),
+            'total_items'      => count($return_items),
+            'paid'             => 0,
+            'surcharge'        => 0,
+            'created_by'       => $this->session->userdata('user_id'),
+        ];
+        $this->db->insert('returns', $return);
+        $return_id = $this->db->insert_id();
+        $this->site->updateReference('re');
+        foreach ($return_items as $ri) {
+            $ri['return_id'] = $return_id;
+            $this->db->insert('return_items', $ri);
+        }
+
+        // Refund what the customer overpaid for the edited sale, capped at the return value
+        $sale   = $this->getInvoiceByID($sale->id);
+        $excess = $this->sma->formatDecimal($sale->paid - ($sale->grand_total + $sale->rounding), 4);
+        $refund = min($excess, $this->sma->formatDecimal($grand_total, 4));
+        if ($refund > 0) {
+            $this->db->insert('payments', [
+                'date'         => date('Y-m-d H:i:s'),
+                'sale_id'      => $sale->id,
+                'return_id'    => $return_id,
+                'reference_no' => $this->site->getReference('pay'),
+                'amount'       => (0 - $refund),
+                'paid_by'      => 'cash',
+                'created_by'   => $this->session->userdata('user_id'),
+                'type'         => 'returned',
+                'note'         => 'Refund for return ' . $reference,
+            ]);
+            $this->site->updateReference('pay');
+            $this->db->update('returns', ['paid' => $refund], ['id' => $return_id]);
+            $this->site->syncSalePayments($sale->id);
+        }
+
+        return $return_id;
     }
 
     public function deleteDelivery($id)
@@ -246,8 +410,8 @@ class Sales_model extends CI_Model
     public function getAllGCTopups($card_id)
     {
         $this->db->select("{$this->db->dbprefix('gift_card_topups')}.*, {$this->db->dbprefix('users')}.first_name, {$this->db->dbprefix('users')}.last_name, {$this->db->dbprefix('users')}.email")
-        ->join('users', 'users.id=gift_card_topups.created_by', 'left')
-        ->order_by('id', 'desc')->limit(10);
+            ->join('users', 'users.id=gift_card_topups.created_by', 'left')
+            ->order_by('id', 'desc')->limit(10);
         $q = $this->db->get_where('gift_card_topups', ['card_id' => $card_id]);
         if ($q->num_rows() > 0) {
             foreach (($q->result()) as $row) {
@@ -286,8 +450,8 @@ class Sales_model extends CI_Model
     {
         $this->db->select('sale_items.*, products.details, product_variants.name as variant');
         $this->db->join('products', 'products.id=sale_items.product_id', 'left')
-        ->join('product_variants', 'product_variants.id=sale_items.option_id', 'left')
-        ->group_by('sale_items.id');
+            ->join('product_variants', 'product_variants.id=sale_items.option_id', 'left')
+            ->group_by('sale_items.id');
         $this->db->order_by('id', 'asc');
         $q = $this->db->get_where('sale_items', ['sale_id' => $sale_id]);
         if ($q->num_rows() > 0) {
@@ -623,24 +787,69 @@ class Sales_model extends CI_Model
         return 0;
     }
 
+
+
+
+
     public function getTotalReturnedQuantity($sale_id, $product_id, $option_id = null)
+    {
+        $this->db->select_sum('sale_items.quantity', 'total_qty');
+        $this->db->from('sale_items');
+        $this->db->join('sales', 'sales.id = sale_items.sale_id', 'inner');
+
+        $this->db->where('sales.sale_id', $sale_id);
+        $this->db->where('sales.sale_status', 'returned');
+
+        $this->db->where('sale_items.product_id', $product_id);
+
+        if ($option_id !== null && $option_id != 0 && $option_id !== 'null' && $option_id !== 'false') {
+            $this->db->where('sale_items.option_id', $option_id);
+        } else {
+            $this->db->where(
+                '(sale_items.option_id IS NULL OR sale_items.option_id = 0)',
+                null,
+                false
+            );
+        }
+
+        $q = $this->db->get();
+
+        if ($q->num_rows() > 0 && $q->row()->total_qty !== null) {
+            return abs((float) $q->row()->total_qty);
+        }
+
+        return 0;
+    }
+
+
+
+    public function getTotalReturnedQuantityold($sale_id, $product_id, $option_id = null)
     {
         $this->db->select_sum('sale_items.quantity', 'total_qty');
         $this->db->join('sales', 'sales.id = sale_items.sale_id');
         $this->db->where('sales.sale_id', $sale_id);
         $this->db->where('sales.sale_status', 'returned');
         $this->db->where('sale_items.product_id', $product_id);
-        if ($option_id) {
+
+        if ($option_id !== null && $option_id != 0 && $option_id != '0') {
             $this->db->where('sale_items.option_id', $option_id);
         } else {
-            $this->db->where('(sale_items.option_id IS NULL OR sale_items.option_id = 0)');
+            $this->db->group_start();
+            $this->db->where('sale_items.option_id', null);
+            $this->db->or_where('sale_items.option_id', 0);
+            $this->db->group_end();
         }
+
         $q = $this->db->get('sale_items');
+
         if ($q->num_rows() > 0) {
-            return abs($q->row()->total_qty);
+            return (float) ($q->row()->total_qty ?: 0);
         }
+
         return 0;
     }
+
+
 
     public function getTotalRefundedAmount($sale_id)
     {
@@ -767,8 +976,9 @@ class Sales_model extends CI_Model
                             $pi = $this->site->getPurchasedItem(['product_id' => $costing->product_id, 'option_id' => $costing->option_id ? $costing->option_id : null, 'purchase_id' => null, 'transfer_id' => null, 'warehouse_id' => $sale->warehouse_id]);
                             $this->site->setPurchaseItem(['id' => $pi->id, 'product_id' => $pi->product_id, 'option_id' => $pi->option_id], $costing->quantity);
                         }
+
+                        $this->db->delete('costing', ['id' => $costing->id]);
                     }
-                    $this->db->delete('costing', ['id' => $costing->id]);
                 }
                 $items = $this->getAllInvoiceItems($id);
                 $this->site->syncQuantity(null, null, $items);
@@ -898,6 +1108,8 @@ class Sales_model extends CI_Model
     public function updateSale($id, $data, $items = [], $attachments = [])
     {
         $this->db->trans_start();
+        $old_sale  = $this->getInvoiceByID($id);
+        $old_items = $this->getAllInvoiceItems($id) ?: [];
         $this->resetSaleActions($id, false, true);
         if ($data['sale_status'] == 'completed') {
             $this->Settings->overselling = true;
@@ -948,7 +1160,17 @@ class Sales_model extends CI_Model
 
             $this->site->syncSalePayments($id);
             $this->site->syncQuantity($id);
+            // Items removed from the sale are not in sale_items any more; sync their stock too
+            $kept = array_column($items, 'product_id');
+            foreach ($old_items as $old_item) {
+                if (!in_array($old_item->product_id, $kept)) {
+                    $this->site->syncQuantity(null, null, null, $old_item->product_id);
+                }
+            }
             $sale = $this->getInvoiceByID($id);
+            if ($old_sale->sale_status == 'completed' && $sale->sale_status == 'completed' && $old_items) {
+                $this->addEditReturn($sale, $old_items, $items);
+            }
             $this->sma->update_award_points($data['grand_total'], $data['customer_id'], $sale->created_by);
         }
         $this->db->trans_complete();

@@ -344,6 +344,10 @@
                                 </th>
 
                                 <th style="text-align: right;">
+                                    <?= lang('Return'); ?>
+                                </th>
+
+                                <th style="text-align: right;">
                                     <?= lang('Adjustment'); ?>
                                 </th>
 
@@ -370,9 +374,10 @@
 
                                     $purchase = intval($item['purchase']);
                                     $sale     = intval($item['sale']);
+                                    $returned = intval($item['returned']);
                                     $adjust   = intval($item['adjust']);
 
-                                    $stock = $purchase + $adjust - $sale;
+                                    $stock = $purchase - $sale + $returned + $adjust;
 
                                     ?>
 
@@ -400,6 +405,10 @@
 
                                         <td style="text-align: right;">
                                             <?= $sale; ?>
+                                        </td>
+
+                                        <td style="text-align: right;">
+                                            <?= $returned; ?>
                                         </td>
 
                                         <td style="text-align: right;">

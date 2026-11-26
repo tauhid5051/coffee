@@ -669,15 +669,17 @@ class Site extends CI_Model
 
     public function getStockQuantity($product_id, $warehouse_id = null)
     {
-        // Transaction-based stock: Purchase - Sale + Adjustment.
+        // Transaction-based stock: Purchase - Sale + Return + Adjustment.
         // Matches the itemstock report instead of the FIFO quantity_balance sum,
         // which cannot represent oversold (negative) stock and drifts over time.
         $product_id   = (int) $product_id;
         $warehouse_id = $warehouse_id ? (int) $warehouse_id : null;
 
-        // Purchased
+        // Purchased (rows with neither purchase nor transfer are FIFO balance rows written by
+        // returns via setPurchaseItem; returns are counted from return_items below instead)
         $this->db->select('SUM(quantity) as qty', false);
         $this->db->where('product_id', $product_id);
+        $this->db->where('(purchase_id IS NOT NULL OR transfer_id IS NOT NULL)', null, false);
         if ($warehouse_id) {
             $this->db->where('warehouse_id', $warehouse_id);
         }
@@ -689,7 +691,8 @@ class Site extends CI_Model
         $this->db->from('sale_items si');
         $this->db->join('sales s', 's.id = si.sale_id', 'inner');
         $this->db->where('si.product_id', $product_id);
-        $this->db->where('s.sale_status', 'completed');
+        // 'returned' sales carry negative quantities, so they give stock back
+        $this->db->where_in('s.sale_status', ['completed', 'returned']);
 
         if ($warehouse_id) {
             $this->db->where('si.warehouse_id', $warehouse_id);
@@ -697,6 +700,19 @@ class Site extends CI_Model
 
         $sold = $this->db->get()->row();
         $sold = $sold ? floatval($sold->qty) : 0;
+
+        // Returned via the Returns screen. Returns made by editing a sale (sale_id set) are
+        // left out: the edit already lowered the sale's quantity.
+        $this->db->select('SUM(ri.quantity) as qty', false);
+        $this->db->from('return_items ri');
+        $this->db->join('returns r', 'r.id = ri.return_id', 'inner');
+        $this->db->where('ri.product_id', $product_id);
+        $this->db->where('r.sale_id IS NULL', null, false);
+        if ($warehouse_id) {
+            $this->db->where('ri.warehouse_id', $warehouse_id);
+        }
+        $returned = $this->db->get()->row();
+        $returned = $returned ? floatval($returned->qty) : 0;
 
 
         // Adjusted (addition/subtraction)
@@ -709,7 +725,7 @@ class Site extends CI_Model
         $adjusted = $this->db->get()->row();
         $adjusted = $adjusted ? floatval($adjusted->qty) : 0;
 
-        return ($purchased - $sold + $adjusted);
+        return ($purchased - $sold + $returned + $adjusted);
     }
 
     public function getPurchasePayments($purchase_id)

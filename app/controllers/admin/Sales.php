@@ -1794,7 +1794,7 @@ class Sales extends MY_Controller
 
     /* ------------------------------- */
 
-    public function return_sale1($id = null)
+    public function return_sale($id = null)
     {
         $this->sma->checkPermissions('return_sales');
 
@@ -1805,14 +1805,20 @@ class Sales extends MY_Controller
         $original_items = $this->sales_model->getAllInvoiceItems($id);
         $original_qty_map = [];
         foreach ($original_items as $item) {
-            $key = $item->product_id . '_' . ($item->option_id ?? 'null');
-            $original_qty_map[$key] = $item->quantity;
+            $option_key = ($item->option_id !== null && $item->option_id != 0)
+                ? $item->option_id
+                : 'null';
+
+            $key = $item->product_id . '_' . $option_key;
+
+            if (!isset($original_qty_map[$key])) {
+                $original_qty_map[$key] = 0;
+            }
+
+            $original_qty_map[$key] += abs((float) $item->quantity);
         }
 
-        // if ($sale->return_id) {
-        //     $this->session->set_flashdata('error', lang('sale_already_returned'));
-        //     redirect($_SERVER['HTTP_REFERER']);
-        // }
+
 
         $this->form_validation->set_rules('return_surcharge', lang('return_surcharge'), 'required');
 
@@ -1852,14 +1858,43 @@ class Sales extends MY_Controller
                 $item_unit          = $_POST['product_unit'][$r];
                 $item_quantity      = (0 - $_POST['product_base_quantity'][$r]);
 
-                $qty_key = $item_id . '_' . ($item_option ?? 'null');
-                $original_qty = $original_qty_map[$qty_key] ?? 0;
-                $already_returned_qty = $this->sales_model->getTotalReturnedQuantity($id, $item_id, $item_option);
-                $remaining_qty = $original_qty - $already_returned_qty;
-                if (abs($item_quantity) > $remaining_qty) {
-                    $this->session->set_flashdata('error', lang('return_quantity_exceeds_original'));
+                // ---------------------------------------------------------
+                // Validate return quantity against original sale quantity
+                // and all previous partial returns.
+                // ---------------------------------------------------------
+
+                $option_key = ($item_option !== null && $item_option != 0)
+                    ? $item_option
+                    : 'null';
+
+                $qty_key = $item_id . '_' . $option_key;
+
+                // Original quantity from the sale.
+                $original_qty = (float) ($original_qty_map[$qty_key] ?? 0);
+
+                // Quantity already returned in previous return transactions.
+                $already_returned_qty = (float) $this->sales_model->getTotalReturnedQuantity(
+                    $id,
+                    $item_id,
+                    $item_option
+                );
+
+                // Quantity requested in this return.
+                $requested_qty = abs((float) $item_quantity);
+
+                // Remaining quantity that can still be returned.
+                $remaining_qty = max(0, $original_qty - $already_returned_qty);
+
+                // Prevent returning more than the remaining quantity.
+                if ($requested_qty > $remaining_qty) {
+                    $this->session->set_flashdata(
+                        'error',
+                        lang('return_quantity_exceeds_original')
+                    );
+
                     redirect($_SERVER['HTTP_REFERER']);
                 }
+
 
                 if (isset($item_code) && isset($real_unit_price) && isset($unit_price) && isset($item_quantity)) {
                     $product_details = $item_type != 'manual' ? $this->sales_model->getProductByCode($item_code) : null;

@@ -502,7 +502,7 @@ class Datatables
      *
      * @return integer
      */
-    private function get_total_results($filtering = false)
+    private function get_total_results1($filtering = false)
     {
         if ($filtering) {
             $this->get_filtering();
@@ -535,6 +535,47 @@ class Datatables
 
         return $this->ci->db->count_all_results($this->table);
     }
+
+
+    private function get_total_results($filtering = false)
+    {
+        if ($filtering) {
+            $this->get_filtering();
+        }
+
+        foreach ($this->joins as $val) {
+            $this->ci->db->join($val[0], $val[1], $val[2]);
+        }
+
+        foreach ($this->where as $val) {
+            $this->ci->db->where($val[0], $val[1], $val[2]);
+        }
+
+        foreach ($this->or_where as $val) {
+            $this->ci->db->or_where($val[0], $val[1], $val[2]);
+        }
+
+        foreach ($this->group_by as $val) {
+            $this->ci->db->group_by($val);
+        }
+
+        foreach ($this->like as $val) {
+            $this->ci->db->like($val[0], $val[1], $val[2]);
+        }
+
+        if (strlen($this->distinct) > 0) {
+            $this->ci->db->distinct($this->distinct);
+            $this->ci->db->select($this->columns);
+        }
+
+        // Count grouped results using a unique, explicitly selected column.
+        if (!empty($this->group_by)) {
+            $this->ci->db->select($this->group_by[0], false);
+        }
+
+        return $this->ci->db->count_all_results($this->table);
+    }
+
 
     /**
      * Workaround for json_encode's UTF-8 encoding if a different charset needs to be used

@@ -48,10 +48,12 @@ class Returns_model extends CI_Model
     public function deleteReturn($id)
     {
         $this->db->trans_start();
+        $old_items = $this->getReturnItems($id);
         $this->resetSaleActions($id);
-        $this->site->log('Return', ['model' => $this->getReturnByID($id), 'items' => $this->getReturnItems($id)]);
+        $this->site->log('Return', ['model' => $this->getReturnByID($id), 'items' => $old_items]);
         $this->db->delete('return_items', ['return_id' => $id]);
         $this->db->delete('returns', ['id' => $id]);
+        $this->syncItemsQuantity($old_items);
         $this->db->trans_complete();
         if ($this->db->trans_status() === false) {
             log_message('error', 'An errors has been occurred while adding the sale (Delete:Returns_model.php)');
@@ -145,15 +147,31 @@ class Returns_model extends CI_Model
         }
     }
 
+    // Re-sync stock once return items are gone (resetSaleActions syncs while they still exist)
+    private function syncItemsQuantity($items)
+    {
+        foreach ((array) $items as $item) {
+            if ($item->product_type == 'combo') {
+                foreach ($this->site->getProductComboItems($item->product_id) ?: [] as $combo_item) {
+                    $this->site->syncQuantity(null, null, null, $combo_item->id);
+                }
+            } else {
+                $this->site->syncQuantity(null, null, null, $item->product_id);
+            }
+        }
+    }
+
     public function updateReturn($id, $data = [], $items = [])
     {
         $this->db->trans_start();
+        $old_items = $this->getReturnItems($id);
         $this->resetSaleActions($id);
         if ($this->db->update('returns', $data, ['id' => $id]) && $this->db->delete('return_items', ['return_id' => $id])) {
             // $return_id = $id;
             foreach ($items as $item) {
-                // $item['return_id'] = $return_id;
+                $item['return_id'] = $id;
                 $this->db->insert('return_items', $item);
+
                 if ($item['product_type'] == 'standard') {
                     $clause = ['product_id' => $item['product_id'], 'purchase_id' => null, 'transfer_id' => null, 'option_id' => $item['option_id']];
                     $this->site->setPurchaseItem($clause, $item['quantity']);
@@ -167,6 +185,7 @@ class Returns_model extends CI_Model
                     }
                 }
             }
+            $this->syncItemsQuantity($old_items);
         }
         $this->db->trans_complete();
         if ($this->db->trans_status() === false) {

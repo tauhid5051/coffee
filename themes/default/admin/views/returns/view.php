@@ -30,7 +30,7 @@
                         <!-- <?= $this->sma->qrcode('link', urlencode(admin_url('returns/view/' . $inv->id)), 2); ?> -->
                         <?php $qrtext = $this->inv_qrcode->base64([
                             'seller'           => $biller->company && $biller->company != '-' ? $biller->company : $biller->name,
-                            'vat_no'           => $biller->vat_no ?: $biller->get_no,
+                            'vat_no'           => $biller->vat_no ?: ($biller->gst_no ?? ''),
                             'date'             => $inv->date,
                             'grand_total'      => 0 - $inv->grand_total,
                             'total_tax_amount' => 0 - $inv->total_tax,
@@ -276,7 +276,7 @@
                             style="text-align:right; font-weight:bold;"><?= lang('balance'); ?>
                             (<?= $default_currency->code; ?>)
                         </td>
-                        <td style="text-align:right; font-weight:bold;"><?= $this->sma->formatMoney(($inv->paid)); ?></td>
+                        <td style="text-align:right; font-weight:bold;"><?= $this->sma->formatMoney($inv->grand_total - $inv->paid); ?></td>
                     </tr>
 
                     </tfoot>

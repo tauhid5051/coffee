@@ -1498,6 +1498,8 @@ class Reports extends MY_Controller
         // itemstock report so that Stock In Hand = Purchased - Sold + Adjusted, instead of
         // relying on the stale purchase_items.quantity_balance FIFO leftover.
         $ap = "( SELECT ai.product_id as pa_product_id, SUM( CASE WHEN ai.type = 'addition' THEN ai.quantity ELSE -1 * ai.quantity END ) as adjustedQty from {$this->db->dbprefix('adjustment_items')} ai LEFT JOIN {$this->db->dbprefix('adjustments')} a on a.id = ai.adjustment_id ";
+        // Returns screen returns give stock back; sale-edit returns (sale_id set) are already in PSales
+        $rp = "( SELECT ri.product_id as pr_product_id, SUM( ri.quantity ) as returnedQty from {$this->db->dbprefix('return_items')} ri JOIN {$this->db->dbprefix('returns')} r on r.id = ri.return_id WHERE r.sale_id IS NULL ";
 
         if ($start_date || $warehouse || $user) {
             $sp .= ' WHERE ';
@@ -1508,21 +1510,25 @@ class Reports extends MY_Controller
                 $pp .= " AND p.date >= '{$start_date}' AND p.date <= '{$end_date}' ";
                 $sp .= " s.date >= '{$start_date}' AND s.date <= '{$end_date}' ";
                 $ap .= " a.date >= '{$start_date}' AND a.date <= '{$end_date}' ";
+                $rp .= " AND r.date >= '{$start_date}' AND r.date <= '{$end_date}' ";
             }
             if ($warehouse) {
                 $pp .= " AND pi.warehouse_id = '{$warehouse}' ";
                 $sp .= ($start_date ? ' AND ' : '') . " s.warehouse_id = '{$warehouse}' ";
                 $ap .= ($start_date ? ' AND ' : '') . " a.warehouse_id = '{$warehouse}' ";
+                $rp .= " AND ri.warehouse_id = '{$warehouse}' ";
             }
             if ($user) {
                 $pp .= " AND p.created_by = '{$user}' ";
                 $sp .= ($start_date || $warehouse ? ' AND ' : '') . " s.created_by = '{$user}' ";
                 $ap .= ($start_date || $warehouse ? ' AND ' : '') . " a.created_by = '{$user}' ";
+                $rp .= " AND r.created_by = '{$user}' ";
             }
         }
         $pp .= ' GROUP BY pi.product_id ) PCosts';
         $sp .= ' GROUP BY si.product_id ) PSales';
         $ap .= ' GROUP BY ai.product_id ) PAdjustments';
+        $rp .= ' GROUP BY ri.product_id ) PReturns';
 
         // $this->print_arrays($this->db->last_query());
 
@@ -1532,15 +1538,16 @@ class Reports extends MY_Controller
                 ->select($this->db->dbprefix('products') . '.code, ' . $this->db->dbprefix('products') . '.name,
                 COALESCE( PCosts.purchasedQty, 0 ) as PurchasedQty,
                 COALESCE( PSales.soldQty, 0 ) as SoldQty,
-                (COALESCE( PCosts.purchasedQty, 0 ) - COALESCE( PSales.soldQty, 0 ) + COALESCE( PAdjustments.adjustedQty, 0 )) as BalacneQty,
+                (COALESCE( PCosts.purchasedQty, 0 ) - COALESCE( PSales.soldQty, 0 ) + COALESCE( PReturns.returnedQty, 0 ) + COALESCE( PAdjustments.adjustedQty, 0 )) as BalacneQty,
                 COALESCE( PCosts.totalPurchase, 0 ) as TotalPurchase,
-                ((COALESCE( PCosts.purchasedQty, 0 ) - COALESCE( PSales.soldQty, 0 ) + COALESCE( PAdjustments.adjustedQty, 0 )) * COALESCE( ' . $this->db->dbprefix('products') . '.cost, 0 )) as TotalBalance,
+                ((COALESCE( PCosts.purchasedQty, 0 ) - COALESCE( PSales.soldQty, 0 ) + COALESCE( PReturns.returnedQty, 0 ) + COALESCE( PAdjustments.adjustedQty, 0 )) * COALESCE( ' . $this->db->dbprefix('products') . '.cost, 0 )) as TotalBalance,
                 COALESCE( PSales.totalSale, 0 ) as TotalSales,
                 (COALESCE( PSales.totalSale, 0 ) - COALESCE( PCosts.totalPurchase, 0 )) as Profit', false)
                 ->from('products')
                 ->join($sp, 'products.id = PSales.ps_product_id', 'left')
                 ->join($pp, 'products.id = PCosts.pc_product_id', 'left')
                 ->join($ap, 'products.id = PAdjustments.pa_product_id', 'left')
+                ->join($rp, 'products.id = PReturns.pr_product_id', 'left')
                 ->where('products.type !=', 'combo')
                 ->group_by('products.code');
 
@@ -1666,14 +1673,15 @@ class Reports extends MY_Controller
                 CONCAT(COALESCE( PSales.soldQty, 0 ), '__', COALESCE( PSales.totalSale, 0 )) as sold,
                 (COALESCE( PSales.totalSale, 0 ) - COALESCE( PCosts.totalPurchase, 0 )) as Profit,
                 CONCAT(
-                    (COALESCE( PCosts.purchasedQty, 0 ) - COALESCE( PSales.soldQty, 0 ) + COALESCE( PAdjustments.adjustedQty, 0 )),
+                    (COALESCE( PCosts.purchasedQty, 0 ) - COALESCE( PSales.soldQty, 0 ) + COALESCE( PReturns.returnedQty, 0 ) + COALESCE( PAdjustments.adjustedQty, 0 )),
                     '__',
-                    ((COALESCE( PCosts.purchasedQty, 0 ) - COALESCE( PSales.soldQty, 0 ) + COALESCE( PAdjustments.adjustedQty, 0 )) * COALESCE( {$this->db->dbprefix('products')}.cost, 0 ))
+                    ((COALESCE( PCosts.purchasedQty, 0 ) - COALESCE( PSales.soldQty, 0 ) + COALESCE( PReturns.returnedQty, 0 ) + COALESCE( PAdjustments.adjustedQty, 0 )) * COALESCE( {$this->db->dbprefix('products')}.cost, 0 ))
                 ) as balance, {$this->db->dbprefix('products')}.id as id", false)
                 ->from('products')
                 ->join($sp, 'products.id = PSales.ps_product_id', 'left')
                 ->join($pp, 'products.id = PCosts.pc_product_id', 'left')
                 ->join($ap, 'products.id = PAdjustments.pa_product_id', 'left')
+                ->join($rp, 'products.id = PReturns.pr_product_id', 'left')
                 ->where('products.type !=', 'combo')
                 ->group_by('products.code');
 
@@ -3818,7 +3826,7 @@ class Reports extends MY_Controller
 
           AND p.sale_id IS NOT NULL
 
-          AND p.type = 'received'
+          AND p.type IN ('received', 'returned')
     ";
 
         $params = [
@@ -4085,7 +4093,7 @@ class Reports extends MY_Controller
             COALESCE(SUM(amount), 0) AS total_collection
         FROM sma_payments
         WHERE created_by = ?
-          AND type = 'received'
+          AND type IN ('received', 'returned')
           AND date >= ?
           AND date < ?
           AND sale_id IS NOT NULL
@@ -4299,7 +4307,7 @@ class Reports extends MY_Controller
         SELECT COUNT(*) AS total
         FROM sma_payments p
         WHERE p.created_by = ?
-          AND p.type = 'received'
+          AND p.type IN ('received', 'returned')
           AND p.date >= ?
           AND p.date < ?
           AND p.sale_id IS NOT NULL
@@ -4367,7 +4375,7 @@ class Reports extends MY_Controller
             ON s.id = p.sale_id
 
         WHERE p.created_by = ?
-          AND p.type = 'received'
+          AND p.type IN ('received', 'returned')
           AND p.date >= ?
           AND p.date < ?
           AND p.sale_id IS NOT NULL
@@ -4436,7 +4444,7 @@ class Reports extends MY_Controller
             ON s.id = p.sale_id
 
         WHERE p.created_by = ?
-          AND p.type = 'received'
+          AND p.type IN ('received', 'returned')
           AND p.date >= ?
           AND p.date < ?
           AND p.sale_id IS NOT NULL
@@ -4736,7 +4744,7 @@ class Reports extends MY_Controller
 
           AND p.sale_id IS NOT NULL
 
-          AND p.type = 'received'
+          AND p.type IN ('received', 'returned')
 
         ORDER BY
             p.date ASC,
@@ -5004,13 +5012,13 @@ class Reports extends MY_Controller
 
             if ($stock_from !== '' && $stock_from !== null) {
 
-                $having[] = '(purchase - sale + adjust) >= ?';
+                $having[] = '(purchase - sale + returned + adjust) >= ?';
                 $params[] = (int) $stock_from;
             }
 
             if ($stock_to !== '' && $stock_to !== null) {
 
-                $having[] = '(purchase - sale + adjust) <= ?';
+                $having[] = '(purchase - sale + returned + adjust) <= ?';
                 $params[] = (int) $stock_to;
             }
 
@@ -5020,6 +5028,7 @@ class Reports extends MY_Controller
 
             // Date parameters
             $date_params = [
+                $end_date,
                 $end_date,
                 $end_date,
                 $end_date
@@ -5034,6 +5043,7 @@ class Reports extends MY_Controller
                     `sma_categories`.`name` category_name,
                     SUM(a.purchase_qty) purchase,
                     SUM(a.sales_qty) sale,
+                    SUM(a.return_qty) returned,
                     SUM(a.adjust_qty) adjust
 
                 FROM (
@@ -5042,11 +5052,13 @@ class Reports extends MY_Controller
                         `product_id`,
                         SUM(`quantity`) purchase_qty,
                         0 sales_qty,
+                        0 return_qty,
                         0 adjust_qty
 
                     FROM `sma_purchase_items`
 
                     WHERE DATE(`date`) <= ?
+                        AND (`purchase_id` IS NOT NULL OR `transfer_id` IS NOT NULL)
 
                     GROUP BY `product_id`
 
@@ -5058,6 +5070,7 @@ class Reports extends MY_Controller
                         `product_id`,
                         0 purchase_qty,
                         SUM(`quantity`) sales_qty,
+                        0 return_qty,
                         0 adjust_qty
 
                     FROM `sma_sale_items`
@@ -5066,6 +5079,29 @@ class Reports extends MY_Controller
                         ON `sma_sales`.`id` = `sma_sale_items`.`sale_id`
 
                     WHERE DATE(`date`) <= ?
+                        AND `sale_status` IN ('completed', 'returned')
+
+                    GROUP BY `product_id`
+
+
+                    UNION ALL
+
+
+                    -- Returns screen only; sale-edit returns (sale_id set) are already in sales_qty
+                    SELECT
+                        `product_id`,
+                        0 purchase_qty,
+                        0 sales_qty,
+                        SUM(`quantity`) return_qty,
+                        0 adjust_qty
+
+                    FROM `sma_return_items`
+
+                    JOIN `sma_returns`
+                        ON `sma_returns`.`id` = `sma_return_items`.`return_id`
+
+                    WHERE DATE(`date`) <= ?
+                        AND `sma_returns`.`sale_id` IS NULL
 
                     GROUP BY `product_id`
 
@@ -5077,6 +5113,7 @@ class Reports extends MY_Controller
                         `product_id`,
                         0 purchase_qty,
                         0 sales_qty,
+                        0 return_qty,
                         SUM(
                             CASE
                                 WHEN TYPE = 'addition'

@@ -399,18 +399,37 @@ class Auth extends MY_Controller
         }
 
         $this->load->library('datatables');
+
         $this->datatables
-            ->select($this->db->dbprefix('users') . '.id as id, first_name, last_name, email, company, award_points, ' . $this->db->dbprefix('groups') . '.name, active')
+            ->select(
+                $this->db->dbprefix('users') . '.id as id, ' .
+                    $this->db->dbprefix('users') . '.first_name, ' .
+                    $this->db->dbprefix('users') . '.last_name, ' .
+                    $this->db->dbprefix('users') . '.email, ' .
+                    $this->db->dbprefix('users') . '.company, ' .
+                    $this->db->dbprefix('users') . '.award_points, ' .
+                    $this->db->dbprefix('groups') . '.name as group_name, ' .
+                    $this->db->dbprefix('users') . '.active',
+                false
+            )
             ->from('users')
-            ->join('groups', 'users.group_id=groups.id', 'left')
+            ->join('groups', 'users.group_id = groups.id', 'left')
             ->group_by('users.id')
-            ->where('company_id', null)
+            ->where('users.company_id', null)
             ->edit_column('active', '$1__$2', 'active, id')
-            ->add_column('Actions', "<div class=\"text-center\"><a href='" . admin_url('auth/profile/$1') . "' class='tip' title='" . lang('edit_user') . "'><i class=\"fa fa-edit\"></i></a></div>", 'id');
+            ->add_column(
+                'Actions',
+                "<div class=\"text-center\"><a href='" .
+                    admin_url('auth/profile/$1') .
+                    "' class='tip' title='" . lang('edit_user') .
+                    "'><i class=\"fa fa-edit\"></i></a></div>",
+                'id'
+            );
 
         if (!$this->Owner) {
             $this->datatables->unset_column('id');
         }
+
         echo $this->datatables->generate();
     }
 
