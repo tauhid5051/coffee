@@ -596,11 +596,6 @@
                                                             <i class="fa fa-random"></i><span class="text"> <?= lang('list_returns'); ?></span>
                                                         </a>
                                                     </li>
-                                                    <li id="returns_add">
-                                                        <a class="submenu" href="<?= admin_url('returns/add'); ?>">
-                                                            <i class="fa fa-plus-circle"></i><span class="text"> <?= lang('add_return'); ?></span>
-                                                        </a>
-                                                    </li>
                                                 </ul>
                                             </li>
 
@@ -1245,15 +1240,6 @@
                                                                 <i class="fa fa-random"></i><span class="text"> <?= lang('list_returns'); ?></span>
                                                             </a>
                                                         </li>
-                                                        <?php if ($GP['returns-add']) {
-                                                        ?>
-                                                            <li id="returns_add">
-                                                                <a class="submenu" href="<?= admin_url('returns/add'); ?>">
-                                                                    <i class="fa fa-plus-circle"></i><span class="text"> <?= lang('add_return'); ?></span>
-                                                                </a>
-                                                            </li>
-                                                        <?php
-                                                        } ?>
                                                     </ul>
                                                 </li>
                                             <?php
